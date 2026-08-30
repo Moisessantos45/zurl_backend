@@ -1,0 +1,155 @@
+package link
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"zurl/internal/features/user"
+	"zurl/internal/models"
+	"zurl/internal/shared/utils"
+)
+
+type UseCase struct {
+	repo   Repository
+	ucUser user.Service
+}
+
+func NewUseCase(repo Repository, ucUser user.Service) Service {
+	return &UseCase{repo: repo, ucUser: ucUser}
+}
+
+func (uc *UseCase) List(ctx context.Context, authID uint64, page int, pageSize int) (*Paginated, error) {
+	if authID == 0 {
+		return nil, fmt.Errorf("authID cannot be zero")
+	}
+
+	if page <= 0 {
+		page = 1
+	}
+
+	if pageSize <= 0 {
+		pageSize = 10
+	}
+
+	offset := (page - 1) * pageSize
+
+	links, total, err := uc.repo.List(ctx, authID, offset, pageSize)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list links: %w", err)
+	}
+
+	totalPages := int(math.Ceil(float64(total) / float64(pageSize)))
+	if total > 0 && page > totalPages {
+		return nil, errors.New("page out of range")
+	}
+
+	for i := range links {
+		links[i].ShortURL = utils.BuildEvidenceURL(links[i].ShortURL)
+	}
+
+	return &Paginated{
+		Data: links,
+		Paginate: models.Pagination{
+			Page:       page,
+			PageSize:   pageSize,
+			Total:      total,
+			TotalPages: totalPages,
+		},
+	}, nil
+}
+
+func (uc *UseCase) GetByID(ctx context.Context, authID uint64, id uint64) (*models.Link, error) {
+	if authID == 0 {
+		return nil, fmt.Errorf("authID cannot be zero")
+	}
+
+	if id == 0 {
+		return nil, fmt.Errorf("id cannot be zero")
+	}
+
+	link, err := uc.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get link by ID: %w", err)
+	}
+
+	if link == nil {
+		return nil, fmt.Errorf("link does not belong to the authenticated user")
+	}
+
+	return link, nil
+}
+
+func (uc *UseCase) GetByShortURL(ctx context.Context, shortURL string) (*models.Link, error) {
+	if strings.TrimSpace(shortURL) == "" {
+		return nil, fmt.Errorf("shortURL cannot be empty")
+	}
+
+	link, err := uc.repo.GetByShortURL(ctx, shortURL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get link by shortURL: %w", err)
+	}
+
+	return link, nil
+}
+
+func (uc *UseCase) Create(ctx context.Context, authID uint64, name string, longURL string) (*models.Link, error) {
+	if authID == 0 {
+		return nil, fmt.Errorf("authID cannot be zero")
+	}
+
+	userID, err := uc.ucUser.GetIDByAuthID(ctx, authID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user ID by authID: %w", err)
+	}
+
+	if userID == 0 {
+		return nil, fmt.Errorf("user not found for authID: %d", authID)
+	}
+
+	shortURL, err := utils.GenerateRandomSlug(6)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate short URL: %w", err)
+	}
+
+	data, err := New(userID, name, longURL, shortURL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create new link data: %w", err)
+	}
+
+	err = uc.repo.Create(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create link: %w", err)
+	}
+
+	return data, nil
+}
+
+func (uc *UseCase) Update(ctx context.Context, authID uint64, id uint64, name *string, longURL *string) error {
+	if authID == 0 {
+		return fmt.Errorf("authID cannot be zero")
+	}
+
+	if id == 0 {
+		return fmt.Errorf("id cannot be zero")
+	}
+
+	userID, err := uc.ucUser.GetIDByAuthID(ctx, authID)
+	if err != nil {
+		return fmt.Errorf("failed to get user ID by authID: %w", err)
+	}
+
+	if userID == 0 {
+		return fmt.Errorf("user not found for authID: %d", authID)
+	}
+
+	data := BuildUpdateData(name, longURL)
+
+	err = uc.repo.Update(ctx, id, data)
+	if err != nil {
+		return fmt.Errorf("failed to update link: %w", err)
+	}
+
+	return nil
+}
