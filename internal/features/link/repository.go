@@ -36,8 +36,13 @@ func (r *SqliteRepository) List(ctx context.Context, userId uint64, offset int, 
 		return nil, 0, helper.TranslateDBError(err)
 	}
 
-	if err := dataQuery.Offset(offset).Limit(limit).
-		Find(&links).Error; err != nil {
+	err := dataQuery.
+		Order("created_at DESC").
+		Offset(offset).
+		Limit(limit).
+		Find(&links).Error
+
+	if err != nil {
 		return nil, 0, helper.TranslateDBError(err)
 	}
 

@@ -3,7 +3,6 @@ package utils
 import (
 	"crypto/rand"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 )
@@ -62,12 +61,6 @@ func BuildEvidenceURL(url string) string {
 
 	apiBase = strings.TrimRight(apiBase, "/")
 	apiBase = fmt.Sprintf("%s", apiBase)
-
-	log.Printf("GO_ENV=%q PUBLIC_API_BASE=%q finalBase=%q",
-		env,
-		os.Getenv("PUBLIC_API_BASE"),
-		apiBase,
-	)
 
 	return fmt.Sprintf("%s/%s", apiBase, url)
 }

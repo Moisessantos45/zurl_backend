@@ -6,7 +6,6 @@ import (
 	"zurl/config/db"
 	"zurl/internal/routes"
 	"zurl/internal/shared/middleware"
-	"zurl/internal/shared/utils"
 
 	"strings"
 
@@ -48,8 +47,22 @@ func main() {
 		return
 	}
 
-	ip := utils.GetOutboundIP()
-	log.Println("Environment variables loaded successfully", ip)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("Recovered in cache goroutine: %v", r)
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if sqlDB, err := db.GetSQLDB(); err == nil {
+			if err := sqlDB.PingContext(ctx); err != nil {
+				log.Printf("Advertencia en warm-up de DB: %v", err)
+			}
+		}
+	}()
 
 	HOST_URL_DEV := os.Getenv("HOST_URL_DEV")
 	HOST_URL_PROD := os.Getenv("HOST_URL_PROD")
@@ -58,14 +71,22 @@ func main() {
 	HOST_API_PROD_WWW := os.Getenv("HOST_API_PROD_WWW")
 
 	gin.SetMode(gin.ReleaseMode)
-	r := gin.Default()
+	r := gin.New()
+	r.Use(middleware.RequestIDMiddleware())
+	r.Use(gin.Logger(), middleware.SafeRecovery())
+	r.HandleMethodNotAllowed = true
+	r.NoRoute(middleware.NotFound)
+	r.NoMethod(middleware.MethodNotAllowed)
 	if strings.TrimSpace(os.Getenv("GO_ENV")) == "prod" {
-		r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
 	} else {
-		r.SetTrustedProxies(nil)
+		_ = r.SetTrustedProxies(nil)
 	}
 
-	r.Use(gzip.Gzip(gzip.DefaultCompression))
+	r.Use(gzip.Gzip(gzip.DefaultCompression,
+		gzip.WithExcludedPaths([]string{"/health", "/api/test"}),
+		gzip.WithExcludedExtensions([]string{".png", ".gif", ".jpeg", ".jpg", ".webp", ".zip", ".gz"}),
+	))
 	r.Use(ginhelmet.Default())
 	r.Use(ginhelmet.Referrer())
 
@@ -75,6 +96,7 @@ func main() {
 		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization", "X-Requested-With", "X-Idempotency-Key"},
 		ExposeHeaders:    []string{"Content-Length"},
 		AllowCredentials: true,
+		MaxAge:           12 * time.Hour,
 	}))
 
 	middleware.StartCleanup()
@@ -117,8 +139,13 @@ func main() {
 
 	log.Println("Server starting on :4107...")
 	httpSrv := &http.Server{
-		Addr:    addr,
-		Handler: r,
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
@@ -137,6 +164,14 @@ func main() {
 	if err := httpSrv.Shutdown(ctx); err != nil {
 		log.Fatal("Server forced to shutdown: ", err)
 	}
+
+	if config.Rdb != nil {
+		if err := config.Rdb.Close(); err != nil {
+			log.Println("Error closing Redis:", err)
+		}
+	}
+
+	db.CloseDB()
 
 	log.Println("Server exiting")
 }
