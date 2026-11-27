@@ -139,8 +139,6 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	log.Printf("User %s logged in successfully", user.Token)
-
 	c.SetCookie("refresh_token", tokenOrSession, 8*60*60, "/", getCookieDomain(c), isSecureCookie(), true)
 
 	c.JSON(200, gin.H{"data": user, "message": "Login successful"})
