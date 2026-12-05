@@ -63,6 +63,7 @@ func (r *SqliteRepository) GetByID(ctx context.Context, id uint64) (*models.Link
 func (r *SqliteRepository) GetByShortURL(ctx context.Context, shortURL string) (*models.Link, error) {
 	var link models.Link
 	if err := r.db.WithContext(ctx).
+		Select("id", "short_url", "long_url").
 		Where("short_url = ?", shortURL).
 		First(&link).Error; err != nil {
 		return nil, helper.TranslateDBError(err)

@@ -54,6 +54,7 @@ func (r *SqliteRepository) GetByAuthID(ctx context.Context, authID uint64) (*Use
 			auths.email
 		`).
 		Joins("JOIN auths ON auths.id = users.auth_id").
+		Where("users.auth_id = ?", authID).
 		First(&user).Error
 
 	if err != nil {
@@ -112,6 +113,6 @@ func (r *SqliteRepository) UpdateAvatarURL(ctx context.Context, userID uint64, a
 		Update("avatar_id", avatarID).Error)
 }
 
-func (r *SqliteRepository) ChangeCompletedProfile(userId uint64, complete bool) error {
-	return r.db.Model(&models.Auth{}).Where("id = ?", userId).Update("full_profile", complete).Error
+func (r *SqliteRepository) ChangeCompletedProfile(ctx context.Context, userId uint64, complete bool) error {
+	return r.db.WithContext(ctx).Model(&models.Auth{}).Where("id = ?", userId).Update("full_profile", complete).Error
 }

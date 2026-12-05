@@ -22,7 +22,7 @@ type Repository interface {
 	Create(ctx context.Context, user *models.User) error
 	Update(ctx context.Context, id uint64, data map[string]any) error
 	UpdateAvatarURL(ctx context.Context, userID uint64, avatarID uint64) error
-	ChangeCompletedProfile(id uint64, complete bool) error
+	ChangeCompletedProfile(ctx context.Context, id uint64, complete bool) error
 }
 
 type Service interface {

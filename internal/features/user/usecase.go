@@ -62,11 +62,11 @@ func (uc *UseCase) Create(ctx context.Context, authID uint64, firstName, lastNam
 	}
 
 	err = uc.repo.WithTransaction(func(repo *SqliteRepository) error {
-		if err := uc.repo.Create(ctx, newUser); err != nil {
+		if err := repo.Create(ctx, newUser); err != nil {
 			return err
 		}
 
-		if err := repo.ChangeCompletedProfile(newUser.AuthID, true); err != nil {
+		if err := repo.ChangeCompletedProfile(ctx, newUser.AuthID, true); err != nil {
 			return fmt.Errorf("error al actualizar el perfil completo en auth: %v", err)
 		}
 

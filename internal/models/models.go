@@ -22,7 +22,7 @@ type Auth struct {
 
 type User struct {
 	ID        uint64 `json:"id" gorm:"primaryKey"`
-	AuthID    uint64 `json:"auth_id" gorm:"not null"`
+	AuthID    uint64 `json:"auth_id" gorm:"uniqueIndex;not null"`
 	FirstName string `json:"first_name" gorm:"not null;size:100"`
 	LastName  string `json:"last_name" gorm:"not null;size:100"`
 
@@ -37,8 +37,8 @@ type Link struct {
 	Name      string    `json:"name" gorm:"not null;size:100"`
 	ShortURL  string    `json:"short_url" gorm:"unique;not null"`
 	LongURL   string    `json:"long_url" gorm:"not null"`
-	UserID    uint64    `json:"user_id" gorm:"not null"`
-	CreatedAt time.Time `json:"created_at" gorm:"autoCreateTime"`
+	UserID    uint64    `json:"user_id" gorm:"not null;index:idx_links_user_created,priority:1"`
+	CreatedAt time.Time `json:"created_at" gorm:"autoCreateTime;index:idx_links_user_created,priority:2,sort:desc"`
 	UpdatedAt time.Time `json:"updated_at" gorm:"autoUpdateTime"`
 
 	User User `json:"-" gorm:"foreignKey:UserID"`

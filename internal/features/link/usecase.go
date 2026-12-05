@@ -8,6 +8,7 @@ import (
 	"strings"
 	"zurl/internal/features/user"
 	"zurl/internal/models"
+	"zurl/internal/shared/errorsx"
 	"zurl/internal/shared/utils"
 )
 
@@ -25,6 +26,15 @@ func (uc *UseCase) List(ctx context.Context, authID uint64, page int, pageSize i
 		return nil, fmt.Errorf("authID cannot be zero")
 	}
 
+	userID, err := uc.ucUser.GetIDByAuthID(ctx, authID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user ID by authID: %w", err)
+	}
+
+	if userID == 0 {
+		return nil, fmt.Errorf("user not found for authID: %d", authID)
+	}
+
 	if page <= 0 {
 		page = 1
 	}
@@ -35,7 +45,7 @@ func (uc *UseCase) List(ctx context.Context, authID uint64, page int, pageSize i
 
 	offset := (page - 1) * pageSize
 
-	links, total, err := uc.repo.List(ctx, authID, offset, pageSize)
+	links, total, err := uc.repo.List(ctx, userID, offset, pageSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list links: %w", err)
 	}
@@ -108,22 +118,32 @@ func (uc *UseCase) Create(ctx context.Context, authID uint64, name string, longU
 		return nil, fmt.Errorf("user not found for authID: %d", authID)
 	}
 
-	shortURL, err := utils.GenerateRandomSlug(6)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate short URL: %w", err)
-	}
+	const maxAttempts = 5
 
-	data, err := New(userID, name, longURL, shortURL)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create new link data: %w", err)
-	}
+	for range maxAttempts {
+		shortURL, err := utils.GenerateRandomSlug(6)
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate short URL: %w", err)
+		}
 
-	err = uc.repo.Create(ctx, data)
-	if err != nil {
+		data, err := New(userID, name, longURL, shortURL)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create new link data: %w", err)
+		}
+
+		err = uc.repo.Create(ctx, data)
+		if err == nil {
+			return data, nil
+		}
+
+		if errors.Is(err, errorsx.ErrAlreadyExists) {
+			continue
+		}
+
 		return nil, fmt.Errorf("failed to create link: %w", err)
 	}
 
-	return data, nil
+	return nil, fmt.Errorf("failed to generate unique short URL after %d attempts", maxAttempts)
 }
 
 func (uc *UseCase) Update(ctx context.Context, authID uint64, id uint64, name *string, longURL *string) error {
