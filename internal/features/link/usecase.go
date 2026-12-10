@@ -6,19 +6,25 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 	"zurl/internal/features/user"
 	"zurl/internal/models"
 	"zurl/internal/shared/errorsx"
 	"zurl/internal/shared/utils"
+
+	"github.com/redis/go-redis/v9"
 )
+
+const shortURLCacheTTL = 5 * time.Minute
 
 type UseCase struct {
 	repo   Repository
 	ucUser user.Service
+	rd     *redis.Client
 }
 
-func NewUseCase(repo Repository, ucUser user.Service) Service {
-	return &UseCase{repo: repo, ucUser: ucUser}
+func NewUseCase(repo Repository, ucUser user.Service, rd *redis.Client) Service {
+	return &UseCase{repo: repo, ucUser: ucUser, rd: rd}
 }
 
 func (uc *UseCase) List(ctx context.Context, authID uint64, page int, pageSize int) (*Paginated, error) {
@@ -96,9 +102,28 @@ func (uc *UseCase) GetByShortURL(ctx context.Context, shortURL string) (*models.
 		return nil, fmt.Errorf("shortURL cannot be empty")
 	}
 
+	cacheKey := "shorturl:" + shortURL
+	if uc.rd != nil {
+		cacheCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		cachedLongURL, err := uc.rd.Get(cacheCtx, cacheKey).Result()
+		cancel()
+		if err == nil && cachedLongURL != "" {
+			return &models.Link{
+				ShortURL: shortURL,
+				LongURL:  cachedLongURL,
+			}, nil
+		}
+	}
+
 	link, err := uc.repo.GetByShortURL(ctx, shortURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get link by shortURL: %w", err)
+	}
+
+	if uc.rd != nil && link != nil && link.LongURL != "" {
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 300*time.Millisecond)
+		_ = uc.rd.Set(cacheCtx, cacheKey, link.LongURL, shortURLCacheTTL).Err()
+		cancel()
 	}
 
 	return link, nil
@@ -164,11 +189,24 @@ func (uc *UseCase) Update(ctx context.Context, authID uint64, id uint64, name *s
 		return fmt.Errorf("user not found for authID: %d", authID)
 	}
 
+	var existingShortURL string
+	if longURL != nil && uc.rd != nil {
+		if existing, getErr := uc.repo.GetByID(ctx, id); getErr == nil && existing != nil {
+			existingShortURL = existing.ShortURL
+		}
+	}
+
 	data := BuildUpdateData(name, longURL)
 
 	err = uc.repo.Update(ctx, id, data)
 	if err != nil {
 		return fmt.Errorf("failed to update link: %w", err)
+	}
+
+	if existingShortURL != "" && uc.rd != nil {
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 300*time.Millisecond)
+		_ = uc.rd.Del(cacheCtx, "shorturl:"+existingShortURL).Err()
+		cancel()
 	}
 
 	return nil

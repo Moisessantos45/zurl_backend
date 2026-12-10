@@ -61,7 +61,11 @@ func (w *bodyWriter) WriteString(s string) (int, error) {
 
 func IdempotencyMiddleware(rd *redis.Client) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Solo aplica a métodos que crean/modifican recursos
+		if rd == nil {
+			c.Next()
+			return
+		}
+
 		if c.Request.Method != http.MethodPost &&
 			c.Request.Method != http.MethodPut &&
 			c.Request.Method != http.MethodPatch {
@@ -75,32 +79,39 @@ func IdempotencyMiddleware(rd *redis.Client) gin.HandlerFunc {
 			return
 		}
 
-		ctx := context.Background()
-		redisKey := fmt.Sprintf("idemp:%s", key)
+		userID := c.GetString("userID")
+		if userID == "" {
+			userID = "anon"
+		}
 
-		// Verificar si ya existe
-		val, err := rd.Get(ctx, redisKey).Result()
-		if err == nil {
-			// Key existe — verificar si tiene contenido real
-			var cached cachedResponse
-			if json.Unmarshal([]byte(val), &cached) == nil && cached.StatusCode > 0 {
-				// Ya procesado, retornar respuesta cacheada directo al cliente
-				c.Header("Content-Type", "application/json")
-				c.Header("X-Idempotency-Replayed", "true")
-				c.Writer.WriteHeader(cached.StatusCode)
-				c.Writer.Write(cached.Body)
-				c.Abort()
-				return
+		redisKey := fmt.Sprintf("idemp:%s:%s:%s:%s", c.Request.Method, c.FullPath(), userID, key)
+
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 300*time.Millisecond)
+		acquired, err := rd.SetNX(ctx, redisKey, `{"status_code":0}`, 30*time.Second).Result()
+		cancel()
+
+		if err != nil {
+			c.Next()
+			return
+		}
+
+		if !acquired {
+			ctx2, cancel2 := context.WithTimeout(c.Request.Context(), 300*time.Millisecond)
+			val, getErr := rd.Get(ctx2, redisKey).Result()
+			cancel2()
+			if getErr == nil {
+				var cached cachedResponse
+				if json.Unmarshal([]byte(val), &cached) == nil && cached.StatusCode > 0 {
+					c.Header("X-Idempotency-Replayed", "true")
+					c.Data(cached.StatusCode, "application/json", cached.Body)
+					c.Abort()
+					return
+				}
 			}
-			// Key existe pero está "processing" — otro request en curso
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{"message": "Request ya en proceso"})
 			return
 		}
 
-		// Marcar como "processing" con TTL corto por si el handler falla
-		rd.Set(ctx, redisKey, `{"status_code":0}`, 30*time.Second)
-
-		// Wrap response writer para capturar la respuesta
 		bw := &bodyWriter{
 			ResponseWriter: c.Writer,
 			body:           bytes.NewBufferString(""),
@@ -110,23 +121,25 @@ func IdempotencyMiddleware(rd *redis.Client) gin.HandlerFunc {
 
 		c.Next()
 
-		// Después del handler: cachear o limpiar
 		finalStatus := bw.status
 		if finalStatus == 0 {
 			finalStatus = http.StatusOK
 		}
 
-		if finalStatus >= 200 && finalStatus < 400 {
-			// Éxito — cachear la respuesta
+		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 300*time.Millisecond)
+		defer saveCancel()
+
+		if finalStatus >= 200 && finalStatus < 400 && json.Valid(bw.body.Bytes()) {
 			cached := cachedResponse{
 				StatusCode: finalStatus,
 				Body:       json.RawMessage(bw.body.Bytes()),
 			}
-			data, _ := json.Marshal(cached)
-			rd.Set(ctx, redisKey, string(data), idempotencyTTL)
-		} else {
-			// Error del handler — eliminar key para permitir reintento
-			rd.Del(ctx, redisKey)
+			if data, marshalErr := json.Marshal(cached); marshalErr == nil {
+				_ = rd.Set(saveCtx, redisKey, string(data), idempotencyTTL).Err()
+				return
+			}
 		}
+
+		_ = rd.Del(saveCtx, redisKey).Err()
 	}
 }

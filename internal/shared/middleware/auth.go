@@ -2,15 +2,37 @@ package middleware
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 	"zurl/internal/shared/utils"
-
-	"fmt"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
+
+var (
+	reqIDPrefix  = initReqIDPrefix()
+	reqIDCounter atomic.Uint64
+)
+
+func initReqIDPrefix() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:]) + "-"
+}
+
+func NextRequestID() string {
+	n := reqIDCounter.Add(1)
+	var buf [32]byte
+	out := append(buf[:0], reqIDPrefix...)
+	out = strconv.AppendUint(out, n, 36)
+	return string(out)
+}
 
 func AuthMiddleware(maker *utils.PasetoMaker, rd *redis.Client) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -43,6 +65,11 @@ func AuthMiddleware(maker *utils.PasetoMaker, rd *redis.Client) gin.HandlerFunc 
 
 func PreAuthMiddleware(rd *redis.Client) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if rd == nil {
+			c.AbortWithStatusJSON(503, gin.H{"msg": "servicio de autenticación no disponible"})
+			return
+		}
+
 		sessionID, err := c.Cookie("pre_auth_session")
 		if err != nil || sessionID == "" {
 			c.AbortWithStatusJSON(401, gin.H{"msg": "sesión de pre-autenticación requerida"})
@@ -50,7 +77,9 @@ func PreAuthMiddleware(rd *redis.Client) gin.HandlerFunc {
 		}
 
 		key := fmt.Sprintf("preauth:%s", sessionID)
-		vals, err := rd.HGetAll(context.Background(), key).Result()
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 300*time.Millisecond)
+		vals, err := rd.HGetAll(ctx, key).Result()
+		cancel()
 		if err != nil || len(vals) == 0 {
 			c.AbortWithStatusJSON(401, gin.H{"msg": "sesión de pre-autenticación expirada o inválida"})
 			return
@@ -71,7 +100,7 @@ func RequestIDMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		reqID := c.GetHeader("X-Request-ID")
 		if reqID == "" {
-			reqID = time.Now().Format("20060102150405")
+			reqID = NextRequestID()
 		}
 		c.Set("RequestID", reqID)
 		c.Writer.Header().Set("X-Request-ID", reqID)

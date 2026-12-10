@@ -100,24 +100,36 @@ func RequestGuard(cfg GuardConfig) gin.HandlerFunc {
 	}
 }
 
-// jsonDepthOK verifica que el anidamiento no exceda max.
 func jsonDepthOK(b []byte, max int) bool {
-	dec := json.NewDecoder(bytes.NewReader(b))
 	depth := 0
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return err == io.EOF
-		}
-		if d, ok := tok.(json.Delim); ok {
-			if d == '{' || d == '[' {
-				depth++
-				if depth > max {
-					return false
-				}
-			} else {
-				depth--
+	inString := false
+	escaped := false
+
+	for _, ch := range b {
+		if inString {
+			if escaped {
+				escaped = false
+				continue
 			}
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+
+		switch ch {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+			if depth > max {
+				return false
+			}
+		case '}', ']':
+			depth--
 		}
 	}
+	return true
 }

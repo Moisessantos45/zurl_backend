@@ -42,7 +42,7 @@ func Init() {
 	userUc = user.NewUseCase(uRp, authUc)
 
 	lRp := link.NewSqliteRepository(db.DB)
-	linkUc = link.NewUseCase(lRp, userUc)
+	linkUc = link.NewUseCase(lRp, userUc, rd)
 
 }
 

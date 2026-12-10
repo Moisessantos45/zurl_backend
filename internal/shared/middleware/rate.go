@@ -15,12 +15,25 @@ type client struct {
 	mu       sync.Mutex
 }
 
-var (
-	clients = make(map[string]*client)
+type limiterStore struct {
+	clients map[string]*client
 	mu      sync.RWMutex
+}
+
+var (
+	stores   []*limiterStore
+	storesMu sync.Mutex
 )
 
 func RateLimiterMiddleware(lmt rate.Limit, burst int) gin.HandlerFunc {
+	store := &limiterStore{
+		clients: make(map[string]*client),
+	}
+
+	storesMu.Lock()
+	stores = append(stores, store)
+	storesMu.Unlock()
+
 	return func(c *gin.Context) {
 		if c.Request.Method == http.MethodOptions {
 			c.Next()
@@ -32,21 +45,21 @@ func RateLimiterMiddleware(lmt rate.Limit, burst int) gin.HandlerFunc {
 			ip = "127.0.0.1"
 		}
 
-		mu.RLock()
-		cl, ok := clients[ip]
-		mu.RUnlock()
+		store.mu.RLock()
+		cl, ok := store.clients[ip]
+		store.mu.RUnlock()
 
 		if !ok {
-			mu.Lock()
-			cl, ok = clients[ip]
+			store.mu.Lock()
+			cl, ok = store.clients[ip]
 			if !ok {
 				cl = &client{
 					limiter:  rate.NewLimiter(lmt, burst),
 					lastSeen: time.Now(),
 				}
-				clients[ip] = cl
+				store.clients[ip] = cl
 			}
-			mu.Unlock()
+			store.mu.Unlock()
 		}
 
 		cl.mu.Lock()
@@ -70,14 +83,24 @@ func StartCleanup() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
-			mu.Lock()
+			storesMu.Lock()
+			snapshot := make([]*limiterStore, len(stores))
+			copy(snapshot, stores)
+			storesMu.Unlock()
+
 			now := time.Now()
-			for ip, cl := range clients {
-				if now.Sub(cl.lastSeen) > time.Hour {
-					delete(clients, ip)
+			for _, store := range snapshot {
+				store.mu.Lock()
+				for ip, cl := range store.clients {
+					cl.mu.Lock()
+					stale := now.Sub(cl.lastSeen) > time.Hour
+					cl.mu.Unlock()
+					if stale {
+						delete(store.clients, ip)
+					}
 				}
+				store.mu.Unlock()
 			}
-			mu.Unlock()
 		}
 	}()
 }
